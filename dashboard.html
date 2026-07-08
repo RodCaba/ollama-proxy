@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ollama Proxy — Usage Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; background: #14161a;
+         color: #e6e8eb; margin: 0; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #8b929c; font-size: 13px; margin-bottom: 24px; }
+  h2 { font-size: 15px; margin: 28px 0 10px; color: #aab2bd; }
+  .cards { display: flex; gap: 14px; flex-wrap: wrap; }
+  .card { background: #1d2026; border: 1px solid #2a2e36; border-radius: 10px;
+          padding: 14px 20px; min-width: 150px; }
+  .card .label { font-size: 12px; color: #8b929c; }
+  .card .value { font-size: 24px; font-weight: 600; margin-top: 4px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid #2a2e36;
+           white-space: nowrap; }
+  th { color: #8b929c; font-weight: 500; position: sticky; top: 0; background: #14161a; }
+  tr:hover td { background: #1d2026; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .err { color: #ff7b72; }
+  .wrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>Ollama Proxy</h1>
+<div class="sub">Auto-refreshes every 10s · <span id="gpu-note"></span></div>
+
+<div class="cards" id="totals"></div>
+
+<h2>By model</h2>
+<div class="wrap"><table id="by-model"></table></div>
+
+<h2>By day (last 30)</h2>
+<div class="wrap"><table id="by-day"></table></div>
+
+<h2>Recent requests</h2>
+<div class="wrap"><table id="recent"></table></div>
+
+<script>
+const fmt = (v, digits = 0) =>
+  v === null || v === undefined ? "–" : Number(v).toLocaleString(undefined, { maximumFractionDigits: digits });
+
+function card(label, value) {
+  return `<div class="card"><div class="label">${label}</div><div class="value">${value}</div></div>`;
+}
+
+function renderTable(el, columns, rows) {
+  const head = "<tr>" + columns.map(c => `<th${c.num ? ' class="num"' : ""}>${c.title}</th>`).join("") + "</tr>";
+  const body = rows.map(r =>
+    "<tr>" + columns.map(c => `<td${c.num ? ' class="num"' : ""}>${c.render(r)}</td>`).join("") + "</tr>"
+  ).join("");
+  el.innerHTML = head + body;
+}
+
+async function refresh() {
+  const [stats, recent] = await Promise.all([
+    fetch("/_proxy/stats").then(r => r.json()),
+    fetch("/_proxy/requests?limit=50").then(r => r.json()),
+  ]);
+
+  document.getElementById("gpu-note").textContent =
+    stats.gpu_metrics_available ? "GPU metrics: NVIDIA (NVML)" : "GPU metrics unavailable (no NVML)";
+
+  const t = stats.totals;
+  document.getElementById("totals").innerHTML =
+    card("Requests", fmt(t.n_requests)) +
+    card("Input tokens", fmt(t.prompt_tokens)) +
+    card("Output tokens", fmt(t.completion_tokens)) +
+    card("Avg latency", fmt(t.avg_duration_ms) + " ms");
+
+  renderTable(document.getElementById("by-model"), [
+    { title: "Model", render: r => r.model },
+    { title: "Requests", num: true, render: r => fmt(r.n_requests) },
+    { title: "In tokens", num: true, render: r => fmt(r.prompt_tokens) },
+    { title: "Out tokens", num: true, render: r => fmt(r.completion_tokens) },
+    { title: "Avg latency", num: true, render: r => fmt(r.avg_duration_ms) + " ms" },
+    { title: "Tok/s", num: true, render: r => fmt(r.avg_tokens_per_sec, 1) },
+    { title: "Avg GPU %", num: true, render: r => fmt(r.avg_gpu_util, 1) },
+    { title: "Peak VRAM", num: true, render: r => fmt(r.peak_vram_mb) + " MB" },
+    { title: "Avg CPU %", num: true, render: r => fmt(r.avg_cpu, 1) },
+    { title: "Peak RAM", num: true, render: r => fmt(r.peak_ram_mb) + " MB" },
+  ], stats.by_model);
+
+  renderTable(document.getElementById("by-day"), [
+    { title: "Day", render: r => r.day },
+    { title: "Requests", num: true, render: r => fmt(r.n_requests) },
+    { title: "In tokens", num: true, render: r => fmt(r.prompt_tokens) },
+    { title: "Out tokens", num: true, render: r => fmt(r.completion_tokens) },
+  ], stats.by_day);
+
+  renderTable(document.getElementById("recent"), [
+    { title: "Time", render: r => r.ts },
+    { title: "Client", render: r => r.client_ip ?? "–" },
+    { title: "Path", render: r => r.path },
+    { title: "Model", render: r => r.model ?? "–" },
+    { title: "Status", render: r => r.error ? `<span class="err">${r.error}</span>` : (r.status ?? "–") },
+    { title: "Latency", num: true, render: r => fmt(r.duration_ms) + " ms" },
+    { title: "In", num: true, render: r => fmt(r.prompt_tokens) },
+    { title: "Out", num: true, render: r => fmt(r.completion_tokens) },
+    { title: "Tok/s", num: true, render: r => fmt(r.tokens_per_sec, 1) },
+    { title: "GPU %", num: true, render: r => fmt(r.gpu_avg, 1) },
+    { title: "VRAM", num: true, render: r => fmt(r.vram_peak_mb) + " MB" },
+    { title: "CPU %", num: true, render: r => fmt(r.cpu_avg, 1) },
+  ], recent);
+}
+
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>

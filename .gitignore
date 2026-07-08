@@ -1,0 +1,13 @@
+# Virtual environment
+.venv/
+
+# Runtime data — metrics database
+ollama_proxy.db
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python bytecode
+__pycache__/
+*.pyc
