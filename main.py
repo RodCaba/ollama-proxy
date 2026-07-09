@@ -9,6 +9,7 @@ Endpoints added by the proxy itself:
   GET /_proxy/stats      aggregate metrics (totals, by model, by day)
   GET /_proxy/requests   recent request log
   GET /_proxy/dashboard  HTML dashboard
+  GET /_proxy/chat       browser chat UI (conversations + model picker)
 """
 
 import json
@@ -146,11 +147,20 @@ async def recent_requests(limit: int = 50):
     return db.query("SELECT * FROM requests ORDER BY id DESC LIMIT ?", (min(limit, 500),))
 
 
-@app.get("/_proxy/dashboard")
-async def dashboard():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
+def _serve_html(filename: str) -> HTMLResponse:
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
     with open(path, encoding="utf-8") as f:
         return HTMLResponse(f.read())
+
+
+@app.get("/_proxy/dashboard")
+async def dashboard():
+    return _serve_html("dashboard.html")
+
+
+@app.get("/_proxy/chat")
+async def chat_ui():
+    return _serve_html("chat.html")
 
 
 @app.api_route(

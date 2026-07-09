@@ -68,6 +68,14 @@ traffic can bypass metering.
    client = OpenAI(base_url="http://<pc-ip>:11435/v1", api_key="unused")
    ```
 
+## Chat UI
+
+http://\<pc-ip\>:11435/_proxy/chat — a browser chat interface with a conversation
+sidebar and a model picker (populated from the models installed in Ollama).
+Responses stream in live. Conversations are saved in the browser's localStorage,
+so each device keeps its own history. Chats made here go through the proxy like
+any other client, so they appear in the metrics too.
+
 ## Viewing metrics
 
 - **Dashboard**: http://\<pc-ip\>:11435/_proxy/dashboard — totals, per-model and

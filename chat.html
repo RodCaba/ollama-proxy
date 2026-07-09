@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ollama Proxy — Chat</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; background: #14161a;
+         color: #e6e8eb; margin: 0; height: 100vh; display: flex; }
+
+  /* Sidebar */
+  #sidebar { width: 260px; background: #191c21; border-right: 1px solid #2a2e36;
+             display: flex; flex-direction: column; flex-shrink: 0; }
+  #sidebar header { padding: 14px; }
+  #new-chat { width: 100%; padding: 9px; background: #2563eb; color: #fff; border: 0;
+              border-radius: 8px; font-size: 14px; cursor: pointer; }
+  #new-chat:hover { background: #1d4ed8; }
+  #convo-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .convo { padding: 9px 10px; border-radius: 8px; font-size: 13px; cursor: pointer;
+           display: flex; align-items: center; gap: 6px; color: #c8cdd4; }
+  .convo:hover { background: #22262d; }
+  .convo.active { background: #262b33; color: #fff; }
+  .convo .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .convo .del { background: none; border: 0; color: #6b7280; cursor: pointer;
+                font-size: 14px; padding: 0 2px; visibility: hidden; }
+  .convo:hover .del { visibility: visible; }
+  .convo .del:hover { color: #ff7b72; }
+  #sidebar footer { padding: 10px 14px; border-top: 1px solid #2a2e36; font-size: 12px; }
+  #sidebar footer a { color: #8b929c; text-decoration: none; }
+  #sidebar footer a:hover { color: #e6e8eb; }
+
+  /* Main */
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #topbar { display: flex; align-items: center; gap: 10px; padding: 12px 20px;
+            border-bottom: 1px solid #2a2e36; }
+  #topbar label { font-size: 13px; color: #8b929c; }
+  #model { background: #1d2026; color: #e6e8eb; border: 1px solid #2a2e36;
+           border-radius: 8px; padding: 7px 10px; font-size: 14px; max-width: 320px; }
+
+  #messages { flex: 1; overflow-y: auto; padding: 24px 0; }
+  .msg { max-width: 780px; margin: 0 auto 18px; padding: 0 20px; display: flex; gap: 12px; }
+  .msg .who { flex-shrink: 0; width: 30px; height: 30px; border-radius: 8px; display: flex;
+              align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+  .msg.user .who { background: #2563eb; color: #fff; }
+  .msg.assistant .who { background: #374151; color: #d1d5db; }
+  .msg .body { min-width: 0; flex: 1; line-height: 1.55; font-size: 14.5px; padding-top: 4px;
+               overflow-wrap: break-word; }
+  .msg .body p { margin: 0 0 10px; }
+  .msg .body p:last-child { margin-bottom: 0; }
+  .msg .body pre { background: #0d1117; border: 1px solid #2a2e36; border-radius: 8px;
+                   padding: 12px; overflow-x: auto; font-size: 13px; }
+  .msg .body code { background: #262b33; border-radius: 4px; padding: 1px 5px; font-size: 13px; }
+  .msg .body pre code { background: none; padding: 0; }
+  .msg .body .err { color: #ff7b72; }
+  #empty { text-align: center; color: #6b7280; margin-top: 30vh; font-size: 15px; }
+
+  #composer { border-top: 1px solid #2a2e36; padding: 14px 20px 18px; }
+  #composer-inner { max-width: 780px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+  #input { flex: 1; background: #1d2026; color: #e6e8eb; border: 1px solid #2a2e36;
+           border-radius: 10px; padding: 11px 14px; font-size: 14.5px; font-family: inherit;
+           resize: none; max-height: 180px; line-height: 1.4; }
+  #input:focus { outline: none; border-color: #2563eb; }
+  #send { background: #2563eb; color: #fff; border: 0; border-radius: 10px; padding: 11px 18px;
+          font-size: 14px; cursor: pointer; flex-shrink: 0; }
+  #send:hover { background: #1d4ed8; }
+  #send.stop { background: #b91c1c; }
+  #send:disabled { background: #374151; cursor: default; }
+</style>
+</head>
+<body>
+
+<div id="sidebar">
+  <header><button id="new-chat">+ New chat</button></header>
+  <div id="convo-list"></div>
+  <footer><a href="/_proxy/dashboard">📊 Usage dashboard</a></footer>
+</div>
+
+<div id="main">
+  <div id="topbar">
+    <label for="model">Model</label>
+    <select id="model"></select>
+  </div>
+  <div id="messages"><div id="empty">Pick a model and start a conversation</div></div>
+  <div id="composer">
+    <div id="composer-inner">
+      <textarea id="input" rows="1" placeholder="Send a message…  (Enter to send, Shift+Enter for newline)"></textarea>
+      <button id="send">Send</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  load: () => JSON.parse(localStorage.getItem("ollama-chats") || "[]"),
+  save: convos => localStorage.setItem("ollama-chats", JSON.stringify(convos)),
+};
+
+let convos = store.load();
+let currentId = convos[0]?.id ?? null;
+let controller = null; // non-null while a response is streaming
+
+/* ---------- markdown (minimal: fences, inline code, bold, italic) ---------- */
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|\s)\*([^*\n]+)\*/g, "$1<em>$2</em>")
+    .split(/\n{2,}/)
+    .map(p => `<p>${p.replace(/\n/g, "<br>")}</p>`)
+    .join("");
+}
+function md(text) {
+  const out = [];
+  const fence = /```\w*\n?([\s\S]*?)(?:```|$)/g;
+  let last = 0, m;
+  while ((m = fence.exec(text))) {
+    if (m.index > last) out.push(inline(text.slice(last, m.index)));
+    out.push(`<pre><code>${esc(m[1])}</code></pre>`);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(inline(text.slice(last)));
+  return out.join("");
+}
+
+/* ---------- state helpers ---------- */
+const current = () => convos.find(c => c.id === currentId) ?? null;
+
+function newConvo() {
+  const c = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+              title: "New chat", model: $("model").value, messages: [] };
+  convos.unshift(c);
+  currentId = c.id;
+  store.save(convos);
+  renderSidebar();
+  renderMessages();
+}
+
+function deleteConvo(id, ev) {
+  ev.stopPropagation();
+  convos = convos.filter(c => c.id !== id);
+  if (currentId === id) currentId = convos[0]?.id ?? null;
+  store.save(convos);
+  renderSidebar();
+  renderMessages();
+}
+
+function switchConvo(id) {
+  if (controller) return; // don't switch mid-stream
+  currentId = id;
+  const c = current();
+  if (c?.model) $("model").value = c.model;
+  renderSidebar();
+  renderMessages();
+}
+
+/* ---------- rendering ---------- */
+function renderSidebar() {
+  $("convo-list").innerHTML = "";
+  for (const c of convos) {
+    const div = document.createElement("div");
+    div.className = "convo" + (c.id === currentId ? " active" : "");
+    div.onclick = () => switchConvo(c.id);
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = c.title;
+    const del = document.createElement("button");
+    del.className = "del";
+    del.textContent = "✕";
+    del.title = "Delete conversation";
+    del.onclick = ev => deleteConvo(c.id, ev);
+    div.append(title, del);
+    $("convo-list").appendChild(div);
+  }
+}
+
+function msgEl(role, html) {
+  const div = document.createElement("div");
+  div.className = `msg ${role}`;
+  const who = document.createElement("div");
+  who.className = "who";
+  who.textContent = role === "user" ? "You" : "AI";
+  const body = document.createElement("div");
+  body.className = "body";
+  body.innerHTML = html;
+  div.append(who, body);
+  return div;
+}
+
+function renderMessages() {
+  const box = $("messages");
+  box.innerHTML = "";
+  const c = current();
+  if (!c || c.messages.length === 0) {
+    box.innerHTML = '<div id="empty">Pick a model and start a conversation</div>';
+    return;
+  }
+  for (const m of c.messages) box.appendChild(msgEl(m.role, md(m.content)));
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ---------- models ---------- */
+async function loadModels() {
+  try {
+    const data = await fetch("/api/tags").then(r => r.json());
+    const names = (data.models ?? []).map(m => m.name).sort();
+    $("model").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
+    if (names.length === 0) {
+      $("model").innerHTML = "<option>— no models installed —</option>";
+      $("send").disabled = true;
+    }
+    const c = current();
+    if (c?.model && names.includes(c.model)) $("model").value = c.model;
+  } catch {
+    $("model").innerHTML = "<option>— Ollama unreachable —</option>";
+    $("send").disabled = true;
+  }
+}
+
+/* ---------- sending ---------- */
+async function send() {
+  if (controller) { controller.abort(); return; } // acting as Stop button
+  const text = $("input").value.trim();
+  if (!text) return;
+  if (!current()) newConvo();
+  const c = current();
+  c.model = $("model").value;
+  if (c.messages.length === 0) c.title = text.length > 42 ? text.slice(0, 42) + "…" : text;
+
+  c.messages.push({ role: "user", content: text });
+  $("input").value = "";
+  $("input").style.height = "auto";
+  store.save(convos);
+  renderSidebar();
+  renderMessages();
+
+  const assistant = { role: "assistant", content: "" };
+  c.messages.push(assistant);
+  const el = msgEl("assistant", "…");
+  $("messages").appendChild(el);
+  const body = el.querySelector(".body");
+
+  controller = new AbortController();
+  $("send").textContent = "Stop";
+  $("send").classList.add("stop");
+
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: c.model, messages: c.messages.slice(0, -1), stream: true }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 300)}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop(); // keep incomplete trailing line
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let obj;
+        try { obj = JSON.parse(line); } catch { continue; }
+        if (obj.error) throw new Error(obj.error);
+        if (obj.message?.content) {
+          assistant.content += obj.message.content;
+          body.innerHTML = md(assistant.content);
+          $("messages").scrollTop = $("messages").scrollHeight;
+        }
+      }
+    }
+  } catch (err) {
+    if (err.name === "AbortError") {
+      assistant.content += assistant.content ? "\n\n*(stopped)*" : "*(stopped)*";
+    } else {
+      assistant.content += `\n\n**Error:** ${err.message}`;
+      body.innerHTML = md(assistant.content) || `<span class="err">${esc(err.message)}</span>`;
+    }
+  } finally {
+    if (!assistant.content) c.messages.pop(); // nothing came back; drop empty bubble
+    body.innerHTML = md(assistant.content) || body.innerHTML;
+    controller = null;
+    $("send").textContent = "Send";
+    $("send").classList.remove("stop");
+    store.save(convos);
+    renderMessages();
+  }
+}
+
+/* ---------- wiring ---------- */
+$("new-chat").onclick = () => { if (!controller) newConvo(); };
+$("send").onclick = send;
+$("input").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+});
+$("input").addEventListener("input", e => {
+  e.target.style.height = "auto";
+  e.target.style.height = Math.min(e.target.scrollHeight, 180) + "px";
+});
+$("model").addEventListener("change", () => {
+  const c = current();
+  if (c) { c.model = $("model").value; store.save(convos); }
+});
+
+renderSidebar();
+renderMessages();
+loadModels();
+</script>
+</body>
+</html>
