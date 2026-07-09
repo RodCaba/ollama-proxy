@@ -31,10 +31,12 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 MAX_PARSE_BYTES = 10 * 1024 * 1024
 
 # Headers we must not forward verbatim. accept-encoding is stripped so the
-# upstream response is uncompressed and parseable.
+# upstream response is uncompressed and parseable. origin/referer are stripped
+# because Ollama 403s requests whose Origin it doesn't recognize — the proxy is
+# the trust boundary, so browser origin headers must not reach it.
 SKIP_REQUEST_HEADERS = {
     "host", "content-length", "connection", "keep-alive",
-    "transfer-encoding", "accept-encoding",
+    "transfer-encoding", "accept-encoding", "origin", "referer",
 }
 SKIP_RESPONSE_HEADERS = {"content-length", "transfer-encoding", "content-encoding", "connection"}
 
